@@ -1,0 +1,79 @@
+name: Build and deploy website
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "*.zip"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Extract the newest zip
+        id: unzip
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          zips=(*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "::error::No .zip file found in the repository root. Upload rawchord.zip."
+            exit 1
+          fi
+          newest=""; best=0
+          for f in "${zips[@]}"; do
+            t=$(git log -1 --format=%ct -- "$f")
+            if [ "${t:-0}" -ge "$best" ]; then best=${t:-0}; newest="$f"; fi
+          done
+          echo "Using: $newest"
+          rm -rf _site && mkdir _site
+          unzip -q "$newest" -d _site
+          script=$(find _site -name build.js -not -path '*/node_modules/*' -not -path '*/__MACOSX/*' | head -n 1)
+          if [ -z "$script" ]; then
+            echo "::error::build.js was not found inside $newest"
+            exit 1
+          fi
+          echo "dir=$(dirname "$script")" >> "$GITHUB_OUTPUT"
+
+      - name: Read GitHub Pages settings
+        id: pages
+        uses: actions/configure-pages@v6
+
+      - name: Build
+        working-directory: ${{ steps.unzip.outputs.dir }}
+        env:
+          SITE_URL: ${{ steps.pages.outputs.base_url }}/
+        run: node build.js
+
+      - name: Upload site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: ${{ steps.unzip.outputs.dir }}/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
